@@ -20,6 +20,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <Interface/NautilusBuffer.hpp>
 #include <Interface/RecordBuffer.hpp>
 #include <Runtime/Execution/OperatorHandler.hpp>
 #include <Runtime/TupleBuffer.hpp>
@@ -77,7 +78,7 @@ void CompiledExecutablePipelineStage::registerPipelineFunction(
         /// The compilation context is a member of the stage, so it stays valid for every invocation of this
         /// lambda: in interpreted mode that is not only the tracing run inside compile(), but every execute().
         ctx.compilationContext = std::addressof(compilationContext);
-        RecordBuffer recordBuffer(recordBufferRef);
+        RecordBuffer recordBuffer{BorrowedNautilusBuffer::from(recordBufferRef)};
 
         pipeline->getRootOperator().open(ctx, recordBuffer);
         switch (ctx.getOpenReturnState())
