@@ -18,11 +18,10 @@
 #include <string_view>
 #include <typeindex>
 #include <typeinfo>
-#include <utility>
 
 #include <Plans/LogicalPlan.hpp>
 #include <Rules/Rule.hpp>
-#include <Sinks/SinkCatalog.hpp>
+#include <Catalog.hpp>
 
 namespace NES
 {
@@ -32,14 +31,14 @@ namespace NES
 class AnonymousSinkBindingRule
 {
 public:
-    explicit AnonymousSinkBindingRule(std::shared_ptr<const SinkCatalog> sinkCatalog) : sinkCatalog(std::move(sinkCatalog)) { }
+    explicit AnonymousSinkBindingRule(const std::shared_ptr<Catalog> catalog) : catalog(std::move(catalog)) { }
 
     static constexpr std::string_view NAME = "AnonymousSinkBindingRule";
 
     [[nodiscard]] LogicalPlan apply(const LogicalPlan& queryPlan) const;
 
 private:
-    std::shared_ptr<const SinkCatalog> sinkCatalog;
+    const std::shared_ptr<Catalog> catalog;
 };
 
 static_assert(RuleConcept<AnonymousSinkBindingRule, LogicalPlan>);

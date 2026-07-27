@@ -14,16 +14,12 @@
 
 #pragma once
 #include <memory>
-#include <set>
 #include <string_view>
-#include <typeindex>
-#include <typeinfo>
-#include <utility>
 
 #include <Operators/LogicalOperator.hpp>
 #include <Plans/LogicalPlan.hpp>
 #include <Rules/Rule.hpp>
-#include <Sources/SourceCatalog.hpp>
+#include <Catalog.hpp>
 
 namespace NES
 {
@@ -33,7 +29,7 @@ namespace NES
 class AnonymousSourceBindingRule
 {
 public:
-    explicit AnonymousSourceBindingRule(std::shared_ptr<const SourceCatalog> sourceCatalog) : sourceCatalog(std::move(sourceCatalog)) { }
+    explicit AnonymousSourceBindingRule(const std::shared_ptr<Catalog>& catalog) : catalog{catalog} { }
 
     static constexpr std::string_view NAME = "AnonymousSourceBindingRule";
 
@@ -41,7 +37,7 @@ public:
 
 private:
     [[nodiscard]] LogicalOperator bindAnonymousSourceLogicalOperators(const LogicalOperator& current) const;
-    std::shared_ptr<const SourceCatalog> sourceCatalog;
+    const std::shared_ptr<Catalog> catalog;
 };
 
 static_assert(RuleConcept<AnonymousSourceBindingRule, LogicalPlan>);

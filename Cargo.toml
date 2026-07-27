@@ -17,6 +17,17 @@ members = [
     "nes-coordinator/controller",
     "nes-coordinator/migration",
     "nes-coordinator/model",
+    "nes-coordinator/bridge",
+    "nes-frontend/nebucli",
+]
+# The bridge and nebucli crates link against the C++ tree, so a bare
+# `cargo build` at the workspace root would need the CMake build to exist.
+# Keep them out of the default set; CMake drives them explicitly.
+default-members = [
+    "nes-coordinator/coordinator",
+    "nes-coordinator/controller",
+    "nes-coordinator/migration",
+    "nes-coordinator/model",
 ]
 
 [workspace.dependencies]

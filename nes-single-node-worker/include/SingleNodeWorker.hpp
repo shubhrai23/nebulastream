@@ -22,12 +22,11 @@
 #include <Listeners/QueryLog.hpp>
 #include <Plans/LogicalPlan.hpp>
 #include <Runtime/NodeEngine.hpp>
-
+#include <Runtime/QueryTerminationType.hpp>
 #include <Util/Pointers.hpp>
 #include <CompositeStatisticListener.hpp>
 #include <ErrorHandling.hpp>
 #include <QueryCompiler.hpp>
-#include <QueryId.hpp>
 #include <QueryStatus.hpp>
 #include <SingleNodeWorkerConfiguration.hpp>
 #include <WorkerStatus.hpp>
@@ -62,8 +61,9 @@ public:
     /// @return QueryId which identifies the started query
     [[nodiscard]] std::expected<QueryId, Exception> startQuery(LogicalPlan plan) noexcept;
 
-    /// Stops the Query and moves it into the StoppedState.
-    /// @param queryId identifies the registered query
+    /// Stops the Query and moves it into the StoppedState. The exact semantics and guarantees depend on the chosen
+    ///  QueryTerminationType
+    /// @param queryId identifies the running query
     std::expected<void, Exception> stopQuery(QueryId queryId) noexcept;
 
     /// Summary structure for query.

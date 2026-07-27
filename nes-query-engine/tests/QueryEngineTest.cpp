@@ -824,7 +824,7 @@ TEST_F(QueryEngineTest, ManyQueriesWithTwoSources)
                             })
             | std::ranges::to<std::vector<QueryId>>();
 
-        for (const auto& queryId : queryIds)
+        for (auto queryId : queryIds)
         {
             ASSERT_TRUE(test.waitForQepRunning(queryId, DEFAULT_LONG_AWAIT_TIMEOUT));
         }
@@ -832,7 +832,7 @@ TEST_F(QueryEngineTest, ManyQueriesWithTwoSources)
         ASSERT_TRUE(sinkCtrls[0]->waitForNumberOfReceivedBuffersOrMore(2));
         dataGenerator.stop();
 
-        for (const auto& queryId : queryIds)
+        for (auto queryId : queryIds)
         {
             ASSERT_TRUE(test.waitForQepTermination(queryId, DEFAULT_LONG_AWAIT_TIMEOUT));
         }

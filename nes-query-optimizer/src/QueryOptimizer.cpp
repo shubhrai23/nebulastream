@@ -14,17 +14,30 @@
 
 #include <QueryOptimizer.hpp>
 
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <Identifiers/Identifiers.hpp>
 #include <Plans/LogicalPlan.hpp>
-#include <DistributedLogicalPlan.hpp>
 
 namespace NES
 {
 
-DistributedLogicalPlan QueryOptimizer::optimize(LogicalPlan plan) const
+std::unordered_map<Host, std::vector<LogicalPlan>> QueryOptimizer::optimize(LogicalPlan plan) const
+{
+    return place(optimizeGlobalPlan(std::move(plan)));
+}
+
+LogicalPlan QueryOptimizer::optimizeGlobalPlan(LogicalPlan plan) const
 {
     plan = semanticAnalyzer.analyse(plan);
-    plan = ruleBasedOptimization.optimize(plan);
-    return operatorPlacement.place(plan);
+    return ruleBasedOptimization.optimize(plan);
+}
+
+std::unordered_map<Host, std::vector<LogicalPlan>> QueryOptimizer::place(LogicalPlan globalPlan) const
+{
+    return operatorPlacement.place(std::move(globalPlan));
 }
 
 }
