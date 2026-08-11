@@ -42,6 +42,7 @@ To do this, the CLI requires a [topology file](), which defines the query config
 
 Create a file called `topology.yaml` and paste the following content:
 
+<!-- quick-start-topology:start -->
 ```yaml
 query: |
   SELECT VALUE * UINT64(2) AS SCALED_VALUE
@@ -86,6 +87,7 @@ workers:
     data_address: localhost:9090
     max_operators: 10000
 ```
+<!-- quick-start-topology:end -->
 
 ### What Does This Query Do?
 
@@ -161,6 +163,7 @@ You can also use [Docker Compose](https://docs.docker.com/compose/install/) to o
 
 First, create a `compose.yaml`:
 
+<!-- quick-start-compose:start -->
 ```yaml
 services:
   worker:
@@ -180,6 +183,7 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command: ["tail -f /dev/null"]
 ```
+<!-- quick-start-compose:end -->
 
 The compose file above keeps the `nes-cli` alive, so that we can check the query status, and also stop the query later.
 

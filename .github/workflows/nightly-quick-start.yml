@@ -1,0 +1,18 @@
+name: Nightly Quick Start Check
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quick-start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Quick Start commands
+        run: bash docs/website/scripts/test-quick-start.sh
