@@ -15,19 +15,14 @@
 #include <SystestState.hpp>
 
 #include <algorithm>
-#include <array>
-#include <chrono>
 #include <cstdint>
-#include <expected> /// NOLINT(misc-include-cleaner)
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
-#include <memory>
 #include <optional>
 #include <ostream>
 #include <ranges>
-#include <regex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -36,19 +31,10 @@
 #include <vector>
 
 
-#include <Identifiers/Identifiers.hpp>
-#include <Operators/Sinks/SinkLogicalOperator.hpp>
-#include <Sinks/SinkCatalog.hpp>
-#include <Sources/SourceCatalog.hpp>
 #include <Util/Strings.hpp>
 #include <fmt/format.h>
 #include <fmt/ranges.h> ///NOLINT: required by fmt
 #include <SystestConfiguration.hpp>
-
-#include <Sources/SourceDescriptor.hpp>
-#include <DistributedQuery.hpp>
-#include <ErrorHandling.hpp>
-#include <SystestRunner.hpp>
 
 namespace
 {
@@ -218,7 +204,7 @@ TestFileMap discoverTestsRecursively(const std::filesystem::path& path, const st
         const std::string entryExt = toLowerCopy(entry.path().extension().string());
         if (!fileExtension || entryExt == desiredExtension)
         {
-            const TestFile testfile(entry.path(), std::make_shared<SourceCatalog>(), std::make_shared<SinkCatalog>());
+            const TestFile testfile(entry.path());
             testFiles.insert({testfile.file, testfile});
         }
     }
@@ -252,23 +238,12 @@ std::vector<TestGroup> readGroups(const TestFile& testfile)
     return groups;
 }
 
-TestFile::TestFile(
-    const std::filesystem::path& file, std::shared_ptr<SourceCatalog> sourceCatalog, std::shared_ptr<SinkCatalog> sinkCatalog)
-    : file(weakly_canonical(file))
-    , groups(readGroups(*this))
-    , sourceCatalog(std::move(sourceCatalog))
-    , sinkCatalog(std::move(sinkCatalog)) { };
+TestFile::TestFile(const std::filesystem::path& file) : file(weakly_canonical(file)), groups(readGroups(*this)) { };
 
-TestFile::TestFile(
-    const std::filesystem::path& file,
-    std::unordered_set<SystestQueryId> onlyEnableQueriesWithTestQueryNumber,
-    std::shared_ptr<SourceCatalog> sourceCatalog,
-    std::shared_ptr<SinkCatalog> sinkCatalog)
+TestFile::TestFile(const std::filesystem::path& file, std::unordered_set<SystestQueryId> onlyEnableQueriesWithTestQueryNumber)
     : file(weakly_canonical(file))
     , onlyEnableQueriesWithTestQueryNumber(std::move(onlyEnableQueriesWithTestQueryNumber))
-    , groups(readGroups(*this))
-    , sourceCatalog(std::move(sourceCatalog))
-    , sinkCatalog(std::move(sinkCatalog)) { };
+    , groups(readGroups(*this)) { };
 
 struct TestGroupFiles
 {
@@ -307,7 +282,7 @@ TestFileMap loadTestFileMap(const SystestConfiguration& config)
 
         if (config.testQueryNumbers.empty())
         {
-            const auto testfile = TestFile(directlySpecifiedTestFiles, std::make_shared<SourceCatalog>(), std::make_shared<SinkCatalog>());
+            const auto testfile = TestFile(directlySpecifiedTestFiles);
             if (matchesDisabledTestFile(testfile, filters.disabledTestFiles))
             {
                 std::cout << fmt::format(
@@ -320,8 +295,7 @@ TestFileMap loadTestFileMap(const SystestConfiguration& config)
         const auto testNumbers = std::ranges::to<std::unordered_set<SystestQueryId>>(
             config.testQueryNumbers.getValues()
             | std::views::transform([](const auto& option) { return SystestQueryId(option.getValue()); }));
-        const auto testfile
-            = TestFile(directlySpecifiedTestFiles, testNumbers, std::make_shared<SourceCatalog>(), std::make_shared<SinkCatalog>());
+        const auto testfile = TestFile(directlySpecifiedTestFiles, testNumbers);
         if (matchesDisabledTestFile(testfile, filters.disabledTestFiles))
         {
             std::cout << fmt::format(
@@ -377,55 +351,6 @@ std::ostream& operator<<(std::ostream& os, const TestFileMap& testMap)
         }
     }
     return os;
-}
-
-std::chrono::duration<double> RunningQuery::getElapsedTime() const
-{
-    INVARIANT(queryId != DistributedQueryId(DistributedQueryId::INVALID), "QueryId should not be invalid");
-    INVARIANT(queryStatus.has_value(), "Query should have a status, otherwise it failed during registration already.");
-    const auto metrics = queryStatus.value().coalesceQueryMetrics();
-    const auto stop = metrics.stop;
-    const auto running = metrics.running;
-    INVARIANT(stop.has_value() && running.has_value(), "Query {} has no timestamps attached", queryId);
-    return std::chrono::duration_cast<std::chrono::duration<double>>(stop.value() - running.value());
-}
-
-std::string RunningQuery::getThroughput() const
-{
-    INVARIANT(queryId != DistributedQueryId(DistributedQueryId::INVALID), "QueryId should not be invalid");
-    INVARIANT(queryStatus.has_value(), "Query should have a status, otherwise it failed during registration already.");
-    const auto metrics = queryStatus.value().coalesceQueryMetrics();
-
-    const auto stop = metrics.stop;
-    const auto running = metrics.running;
-    INVARIANT(stop.has_value() && running.has_value(), "Query {} has no timestamps timestamps attached", queryId);
-    if (not bytesProcessed.has_value() or not tuplesProcessed.has_value())
-    {
-        return "";
-    }
-
-    double bytesPerSecond = NAN;
-    double tuplesPerSecond = NAN;
-    if (bytesProcessed.value() > 0 and tuplesProcessed.value() > 0)
-    {
-        const std::chrono::duration<double> duration = stop.value() - running.value();
-        bytesPerSecond = static_cast<double>(bytesProcessed.value()) / duration.count();
-        tuplesPerSecond = static_cast<double>(tuplesProcessed.value()) / duration.count();
-    }
-
-    auto formatUnits = [](double throughput)
-    {
-        const std::array<std::string, 5> units = {"", "k", "M", "G", "T"};
-        uint64_t unitIndex = 0;
-        constexpr auto nextUnit = 1000;
-        while (throughput >= nextUnit && unitIndex < units.size() - 1)
-        {
-            throughput /= nextUnit;
-            unitIndex++;
-        }
-        return fmt::format("{:.3f} {}", throughput, units[unitIndex]);
-    };
-    return fmt::format("{}B/s / {}Tup/s", formatUnits(bytesPerSecond), formatUnits(tuplesPerSecond));
 }
 
 std::string TestFile::getLogFilePath() const

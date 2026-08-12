@@ -41,7 +41,6 @@
 #include <DataTypes/UnboundField.hpp>
 #include <Identifiers/Identifier.hpp>
 #include <Identifiers/NESStrongType.hpp>
-#include <Operators/Sinks/SinkLogicalOperator.hpp>
 #include <Util/Logger/Formatter.hpp>
 #include <Util/Logger/Logger.hpp>
 #include <Util/Ranges.hpp>
@@ -737,13 +736,18 @@ private:
     ActualResultTuples actualResults;
 };
 
-QueryCheckResult checkQuery(const NES::Systest::RunningQuery& runningQuery)
+QueryCheckResult checkQuery(const NES::Systest::SystestQuery& query)
 {
     /// Get result for running query
-    const auto queryResult = loadQueryResult(runningQuery.systestQuery);
+    const auto queryResult = loadQueryResult(query);
     if (not queryResult.has_value())
     {
-        return QueryCheckResult{fmt::format("Failed to load query result for query: {}", runningQuery.systestQuery.queryDefinition)};
+        return QueryCheckResult{fmt::format("Failed to load query result for query: {}", query.queryDefinition)};
+    }
+
+    if (not query.sinkOutputSchema.has_value())
+    {
+        return QueryCheckResult{fmt::format("No expected sink schema was recorded for query: {}", query.queryDefinition)};
     }
 
     const QuerySchemasAndResults querySchemasAndResults = [&]()
@@ -751,11 +755,11 @@ QueryCheckResult checkQuery(const NES::Systest::RunningQuery& runningQuery)
         auto [actualSchemaResult, actualQueryResult] = queryResult.value();
 
         /// Check if the expected result is empty and if this is the case, the query result should be empty as well
-        auto expectedQueryResult = runningQuery.systestQuery.expectedResultsOrExpectedError;
+        auto expectedQueryResult = query.expectedResultsOrExpectedError;
         INVARIANT(std::holds_alternative<std::vector<std::string>>(expectedQueryResult), "Systest was expected to have an expected result");
 
         return QuerySchemasAndResults(
-            ExpectedResultSchema(runningQuery.systestQuery.planInfoOrException.value().sinkOutputSchema),
+            ExpectedResultSchema(query.sinkOutputSchema.value()),
             ActualResultSchema(actualSchemaResult),
             std::get<std::vector<std::string>>(expectedQueryResult),
             std::move(actualQueryResult));
@@ -920,27 +924,10 @@ checkExplainRegexAssertions(const std::vector<ExplainRegexAssertion>& assertions
 
 namespace NES
 {
-std::optional<std::string> checkResult(const Systest::RunningQuery& runningQuery)
+std::optional<std::string> checkResult(const Systest::SystestQuery& query)
 {
-    /// Void sinks discard all tuples and produce no result file, so there is nothing to check.
-    if (runningQuery.systestQuery.planInfoOrException.has_value())
-    {
-        const auto sinkOperators
-            = getOperatorByType<SinkLogicalOperator>(runningQuery.systestQuery.planInfoOrException.value().queryPlan.getGlobalPlan());
-        if (not sinkOperators.empty())
-        {
-            if (const auto sinkOp = sinkOperators.at(0).tryGetAs<SinkLogicalOperator>(); sinkOp.has_value()
-                and sinkOp.value()->getSinkDescriptor().has_value()
-                and toUpperCase(sinkOp.value()->getSinkDescriptor().value().getSinkType()) == "VOID")
-            {
-                NES_INFO(
-                    "Skipping result check for {}:{} because it writes to a Void sink.",
-                    runningQuery.systestQuery.testName,
-                    runningQuery.systestQuery.queryIdInFile);
-                return std::nullopt;
-            }
-        }
-    }
+    /// A query writing to a Void sink produces no result file and used to be skipped here. The probe walked the bound
+    /// plan, which the caller no longer holds. The skip comes back from the sink type declared in the .test file.
 
     static constexpr std::string_view SchemaMismatchMessage = "\n\n"
                                                               "Schema Mismatch\n"
@@ -951,7 +938,7 @@ std::optional<std::string> checkResult(const Systest::RunningQuery& runningQuery
 
     const auto annotateDifferentialError = [&](std::string message) -> std::string
     {
-        if (runningQuery.systestQuery.differentialQueryPlan.has_value())
+        if (query.differential)
         {
             if (not message.empty())
             {
@@ -964,34 +951,32 @@ std::optional<std::string> checkResult(const Systest::RunningQuery& runningQuery
 
     QueryCheckResult checkQueryResult{""};
 
-    if (runningQuery.systestQuery.differentialQueryPlan.has_value())
+    if (query.differential)
     {
-        const auto result1 = loadQueryResult(runningQuery.systestQuery.resultFile());
-        const auto result2 = loadQueryResult(runningQuery.systestQuery.resultFileForDifferentialQuery());
+        const auto result1 = loadQueryResult(query.resultFile());
+        const auto result2 = loadQueryResult(query.resultFileForDifferentialQuery());
 
         if (not result1)
         {
-            return annotateDifferentialError(fmt::format(
-                "Failed to load first result file for differential query comparison: {}", runningQuery.systestQuery.resultFile()));
+            return annotateDifferentialError(
+                fmt::format("Failed to load first result file for differential query comparison: {}", query.resultFile()));
         }
 
         if (not result2)
         {
             return annotateDifferentialError(fmt::format(
-                "Failed to load second result file for differential query comparison: {}",
-                runningQuery.systestQuery.resultFileForDifferentialQuery()));
+                "Failed to load second result file for differential query comparison: {}", query.resultFileForDifferentialQuery()));
         }
 
         if (std::ranges::size(result1->schema) == 0)
         {
-            return annotateDifferentialError(
-                fmt::format("First result file is empty or has no schema: {}", runningQuery.systestQuery.resultFile()));
+            return annotateDifferentialError(fmt::format("First result file is empty or has no schema: {}", query.resultFile()));
         }
 
         if (std::ranges::size(result2->schema) == 0)
         {
-            return annotateDifferentialError(fmt::format(
-                "Second result file is empty or has no schema: {}", runningQuery.systestQuery.resultFileForDifferentialQuery()));
+            return annotateDifferentialError(
+                fmt::format("Second result file is empty or has no schema: {}", query.resultFileForDifferentialQuery()));
         }
 
         const QuerySchemasAndResults querySchemasAndResults = [&]()
@@ -1013,7 +998,7 @@ std::optional<std::string> checkResult(const Systest::RunningQuery& runningQuery
     }
     else
     {
-        checkQueryResult = checkQuery(runningQuery);
+        checkQueryResult = checkQuery(query);
     }
 
     switch (checkQueryResult.type)
@@ -1043,9 +1028,9 @@ std::optional<std::string> checkResult(const Systest::RunningQuery& runningQuery
     std::unreachable();
 }
 
-std::optional<std::string> checkExplainResult(const Systest::RunningQuery& runningQuery)
+std::optional<std::string> checkExplainResult(const Systest::SystestQuery& query)
 {
-    INVARIANT(runningQuery.systestQuery.actualExplainOutput.has_value(), "checkExplainResult requires a computed explain output");
+    INVARIANT(query.actualExplainOutput.has_value(), "checkExplainResult requires a computed explain output");
 
     const auto rightTrim = [](const std::string_view line) -> std::string
     {
@@ -1068,12 +1053,12 @@ std::optional<std::string> checkExplainResult(const Systest::RunningQuery& runni
         return normalized;
     };
 
-    const auto* expectedResultLines = std::get_if<std::vector<std::string>>(&runningQuery.systestQuery.expectedResultsOrExpectedError);
+    const auto* expectedResultLines = std::get_if<std::vector<std::string>>(&query.expectedResultsOrExpectedError);
     INVARIANT(expectedResultLines != nullptr, "EXPLAIN statements must have expected result lines");
 
     const auto expected = normalize(*expectedResultLines);
     const auto actual = normalize(
-        runningQuery.systestQuery.actualExplainOutput.value() | std::views::split('\n')
+        query.actualExplainOutput.value() | std::views::split('\n')
         | std::views::transform([](auto&& split) { return std::string_view(split.begin(), split.end()); }));
 
     if (std::ranges::any_of(expected, [](const auto& line) { return containsExplainRegexTag(line); }))

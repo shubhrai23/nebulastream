@@ -32,6 +32,7 @@
 #include <Util/Logger/Logger.hpp>
 #include <Util/Signal.hpp>
 #include <argparse/argparse.hpp>
+#include <cpptrace/from_current.hpp>
 #include <fmt/format.h>
 #include <yaml-cpp/node/node.h>
 #include <yaml-cpp/node/parse.h>
@@ -43,7 +44,6 @@
 #include <SystestState.hpp>
 #include <Thread.hpp>
 #include <Version.hpp>
-#include <WorkerConfig.hpp>
 
 namespace
 {
@@ -345,26 +345,7 @@ void applyExecutionOptions(const ArgumentParser& program, NES::SystestConfigurat
         NES::SystestClusterConfiguration clusterConfig;
         clusterConfig.allowSinkPlacement = clusterConfigYAML["allow_sink_placement"].as<std::vector<NES::Host>>();
         clusterConfig.allowSourcePlacement = clusterConfigYAML["allow_source_placement"].as<std::vector<NES::Host>>();
-        for (const auto& worker : clusterConfigYAML["workers"])
-        {
-            NES::SingleNodeWorkerConfiguration config;
-            /// Check if worker has config key
-            if (worker["config"].IsDefined() && !worker["config"].IsNull())
-            {
-                config.overwriteConfigWithYAMLNode(worker["config"]);
-            }
-
-            clusterConfig.workers.push_back(NES::WorkerConfig{
-                .host = worker["host"].as<NES::Host>(),
-                .dataAddress = worker["data_address"].as<std::string>(),
-                .maxOperators = worker["max_operators"].IsDefined()
-                    ? NES::Capacity(NES::CapacityKind::Limited{worker["max_operators"].as<size_t>()})
-                    : NES::Capacity(NES::CapacityKind::Unlimited{}),
-                .downstream
-                = worker["downstream"].IsDefined() ? worker["downstream"].as<std::vector<NES::Host>>() : std::vector<NES::Host>{},
-                .config = config,
-            });
-        }
+        /// The workers: block of the topology file is read again once the port emits CREATE WORKER statements for it.
         config.clusterConfig = clusterConfig;
     }
     catch (std::exception& e)

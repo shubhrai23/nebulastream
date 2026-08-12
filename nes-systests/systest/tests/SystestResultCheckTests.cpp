@@ -12,12 +12,9 @@
     limitations under the License.
 */
 
-#include <expected>
-#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -26,38 +23,26 @@
 #include <Util/Logger/impl/NesLogger.hpp>
 #include <gtest/gtest.h>
 #include <BaseUnitTest.hpp>
-#include <ErrorHandling.hpp>
-#include <QueryId.hpp>
 #include <SystestParser.hpp>
 #include <SystestResultCheck.hpp>
 #include <SystestState.hpp>
 
 namespace
 {
-NES::Systest::RunningQuery makeExplainRunningQuery(std::vector<std::string> expectedResultLines, std::string actualExplainOutput)
+NES::Systest::SystestQuery makeExplainQuery(std::vector<std::string> expectedResultLines, std::string actualExplainOutput)
 {
-    NES::Systest::SystestQuery query{
+    return NES::Systest::SystestQuery{
         .testName = "regex_explain",
         .queryIdInFile = NES::Systest::SystestQueryId(1),
         .testFilePath = SYSTEST_DATA_DIR "regex_explain.dummy",
         .workingDir = {},
         .queryDefinition = "EXPLAIN (OPTIMIZED, FORMAT TEXT) SELECT id FROM stream INTO sink;",
-        .planInfoOrException = std::unexpected<NES::Exception>{NES::TestException("unused")},
+        .sinkOutputSchema = std::nullopt,
         .expectedResultsOrExpectedError = std::move(expectedResultLines),
-        .additionalSourceThreads = std::make_shared<std::vector<std::jthread>>(),
         .configurationOverride = NES::Systest::ConfigurationOverride{},
-        .differentialQueryPlan = std::nullopt,
+        .differential = false,
         .runAfter = std::nullopt,
         .actualExplainOutput = std::move(actualExplainOutput)};
-    return NES::Systest::RunningQuery{
-        .systestQuery = std::move(query),
-        .queryId = NES::DistributedQueryId(NES::DistributedQueryId::INVALID),
-        .differentialQueryPair = std::nullopt,
-        .queryStatus = std::nullopt,
-        .bytesProcessed = 0,
-        .tuplesProcessed = 0,
-        .passed = false,
-        .exception = std::nullopt};
 }
 }
 
@@ -77,10 +62,10 @@ public:
 
 TEST_F(SystestResultCheckTest, ExplainExactResultLinesKeepVanillaMatching)
 {
-    auto matchingQuery = makeExplainRunningQuery({"== Optimized Plan ==", "SINK(FILE)"}, "== Optimized Plan ==\nSINK(FILE)\n");
+    auto matchingQuery = makeExplainQuery({"== Optimized Plan ==", "SINK(FILE)"}, "== Optimized Plan ==\nSINK(FILE)\n");
     EXPECT_EQ(checkExplainResult(matchingQuery), std::nullopt);
 
-    auto mismatchingQuery = makeExplainRunningQuery({"== Optimized Plan ==", "SINK(FILE)"}, "== Optimized Plan ==\nSINK(OTHER)\n");
+    auto mismatchingQuery = makeExplainQuery({"== Optimized Plan ==", "SINK(FILE)"}, "== Optimized Plan ==\nSINK(OTHER)\n");
     const auto error = checkExplainResult(mismatchingQuery);
     ASSERT_TRUE(error.has_value());
     EXPECT_TRUE(error->contains("first difference at line 2"));
@@ -112,36 +97,35 @@ TEST_F(SystestResultCheckTest, ExplainRegexAssertionsFromDummyMatchActualOutput)
             "</REGEX>",
             "<!REGEX>SELECTION</!REGEX>"}));
 
-    auto runningQuery
-        = makeExplainRunningQuery(std::move(expectedResultLines), "== Optimized Plan ==\nSINK(SINK42)\n  SOURCE(stream_17)\n");
-    EXPECT_EQ(checkExplainResult(runningQuery), std::nullopt);
+    auto query = makeExplainQuery(std::move(expectedResultLines), "== Optimized Plan ==\nSINK(SINK42)\n  SOURCE(stream_17)\n");
+    EXPECT_EQ(checkExplainResult(query), std::nullopt);
 }
 
 TEST_F(SystestResultCheckTest, ExplainRegexAssertionsReportMissingPositiveMatch)
 {
-    auto runningQuery = makeExplainRunningQuery(
-        {R"(<REGEX>SELECTION\(VALUE > 2\)</REGEX>)"}, "== Optimized Plan ==\nSINK(SINK42)\n  SOURCE(stream_17)\n");
+    auto query
+        = makeExplainQuery({R"(<REGEX>SELECTION\(VALUE > 2\)</REGEX>)"}, "== Optimized Plan ==\nSINK(SINK42)\n  SOURCE(stream_17)\n");
 
-    const auto error = checkExplainResult(runningQuery);
+    const auto error = checkExplainResult(query);
     ASSERT_TRUE(error.has_value());
     EXPECT_TRUE(error->contains("expected pattern \"SELECTION\\(VALUE > 2\\)\" to match"));
 }
 
 TEST_F(SystestResultCheckTest, ExplainRegexAssertionsReportUnexpectedNegativeMatch)
 {
-    auto runningQuery = makeExplainRunningQuery(
+    auto query = makeExplainQuery(
         {"<!REGEX>SELECTION</!REGEX>"}, "== Optimized Plan ==\nSINK(SINK42)\n  SELECTION(VALUE > 2)\n    SOURCE(stream_17)\n");
 
-    const auto error = checkExplainResult(runningQuery);
+    const auto error = checkExplainResult(query);
     ASSERT_TRUE(error.has_value());
     EXPECT_TRUE(error->contains("expected pattern \"SELECTION\" not to match"));
 }
 
 TEST_F(SystestResultCheckTest, ExplainRegexAssertionsRejectMixedMatchingModes)
 {
-    auto runningQuery = makeExplainRunningQuery({"<REGEX>SINK</REGEX>", "SOURCE(stream)"}, "SINK\nSOURCE(stream)");
+    auto query = makeExplainQuery({"<REGEX>SINK</REGEX>", "SOURCE(stream)"}, "SINK\nSOURCE(stream)");
 
-    const auto error = checkExplainResult(runningQuery);
+    const auto error = checkExplainResult(query);
     ASSERT_TRUE(error.has_value());
     EXPECT_TRUE(error->contains("tagged and untagged expected output must not be mixed"));
 }
@@ -157,8 +141,8 @@ TEST_F(SystestResultCheckTest, ExplainRegexAssertionsRejectMalformedTags)
 
     for (const auto& expected : invalidExpectedResults)
     {
-        auto runningQuery = makeExplainRunningQuery(expected, "SINK");
-        const auto error = checkExplainResult(runningQuery);
+        auto query = makeExplainQuery(expected, "SINK");
+        const auto error = checkExplainResult(query);
         ASSERT_TRUE(error.has_value());
         EXPECT_TRUE(error->contains("Invalid Explain Regex Assertion"));
     }

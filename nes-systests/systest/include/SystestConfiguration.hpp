@@ -24,14 +24,12 @@
 #include <Identifiers/Identifiers.hpp>
 #include <QueryOptimizerConfiguration.hpp>
 #include <SingleNodeWorkerConfiguration.hpp>
-#include <WorkerConfig.hpp>
 
 namespace NES
 {
 
 struct SystestClusterConfiguration
 {
-    std::vector<WorkerConfig> workers;
     std::vector<Host> allowSourcePlacement;
     std::vector<Host> allowSinkPlacement;
 };

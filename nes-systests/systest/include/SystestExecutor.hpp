@@ -15,15 +15,12 @@
 #pragma once
 
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include <ErrorHandling.hpp>
 #include <SystestConfiguration.hpp>
 #include <SystestProgressTracker.hpp>
-#include <SystestRunner.hpp>
 #include <SystestState.hpp>
 
 struct SystestExecutorResult
@@ -48,8 +45,6 @@ public:
     SystestExecutorResult executeSystests();
 
 private:
-    void runEndlessMode(const std::vector<Systest::SystestQuery>& queries);
-
     SystestConfiguration config;
     Systest::SystestProgressTracker progressTracker;
 };

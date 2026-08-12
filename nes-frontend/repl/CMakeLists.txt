@@ -22,13 +22,13 @@ set(CXX_MULDEFS_FLAG "LINKER:-z,muldefs")
 add_executable(nes-repl-embedded ReplStarter.cpp Repl.cpp)
 # Runs the single-node worker in-process and registers a local worker at startup.
 target_compile_definitions(nes-repl-embedded PRIVATE EMBED_ENGINE)
-target_link_libraries(nes-repl-embedded PUBLIC nes-frontend-lib nes-coordinator-bridge sql-planner argparse::argparse replxx::replxx)
+target_link_libraries(nes-repl-embedded PUBLIC nes-coordinator-bridge sql-planner argparse::argparse replxx::replxx)
 target_link_options(nes-repl-embedded PRIVATE ${CXX_MULDEFS_FLAG})
 target_include_directories(nes-repl-embedded PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 # nes-repl
 add_executable(nes-repl ReplStarter.cpp Repl.cpp)
-target_link_libraries(nes-repl PUBLIC nes-frontend-lib nes-coordinator-bridge sql-planner argparse::argparse replxx::replxx)
+target_link_libraries(nes-repl PUBLIC nes-coordinator-bridge sql-planner argparse::argparse replxx::replxx)
 target_link_options(nes-repl PRIVATE ${CXX_MULDEFS_FLAG})
 target_include_directories(nes-repl PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 

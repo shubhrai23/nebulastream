@@ -15,19 +15,15 @@
 #pragma once
 
 #include <algorithm>
-#include <chrono>
 #include <cstdint>
 #include <cstdlib>
-#include <expected>
 #include <filesystem>
 #include <initializer_list>
 #include <iostream>
 #include <iterator>
-#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -37,17 +33,10 @@
 #include <DataTypes/SchemaFwd.hpp>
 #include <DataTypes/UnboundField.hpp>
 #include <Identifiers/NESStrongType.hpp>
-#include <Sinks/SinkCatalog.hpp>
-#include <Sources/SourceCatalog.hpp>
-#include <Sources/SourceDescriptor.hpp>
 #include <fmt/base.h>
 #include <fmt/format.h>
-#include <DistributedLogicalPlan.hpp>
-#include <DistributedQuery.hpp>
 #include <ErrorHandling.hpp>
 #include <SystestConfiguration.hpp>
-
-#include <Identifiers/NESStrongType.hpp>
 
 namespace NES::Systest
 {
@@ -100,8 +89,6 @@ namespace NES::Systest
 {
 
 
-class SystestRunner;
-
 using TestName = std::string;
 using TestGroup = std::string;
 
@@ -149,92 +136,19 @@ struct SystestQuery
     /// It's different, for example, for the checksum sink because the schema written to the CSV is not the input schema to the sink.
     std::string queryDefinition;
 
-    struct PlanInfo
-    {
-        DistributedLogicalPlan queryPlan;
-        std::unordered_map<SourceDescriptor, std::pair<SourceInputFile, uint64_t>> sourcesToFilePathsAndCounts;
-        Schema<UnqualifiedUnboundField, Ordered> sinkOutputSchema;
-
-        PlanInfo() = delete;
-
-        PlanInfo(
-            DistributedLogicalPlan plan,
-            std::unordered_map<SourceDescriptor, std::pair<SourceInputFile, uint64_t>> sources,
-            Schema<UnqualifiedUnboundField, Ordered> sinkSchema)
-            : queryPlan(std::move(plan)), sourcesToFilePathsAndCounts(std::move(sources)), sinkOutputSchema(std::move(sinkSchema))
-        {
-        }
-
-        PlanInfo(DistributedLogicalPlan plan, Schema<UnqualifiedUnboundField, Ordered> sinkSchema)
-            : queryPlan(std::move(plan)), sinkOutputSchema(std::move(sinkSchema))
-        {
-        }
-
-        PlanInfo(const PlanInfo& other) : queryPlan(other.queryPlan), sinkOutputSchema(other.sinkOutputSchema)
-        {
-            copySourceMappingFrom(other.sourcesToFilePathsAndCounts);
-        }
-
-        PlanInfo& operator=(const PlanInfo& other)
-        {
-            if (this == &other)
-            {
-                return *this;
-            }
-            queryPlan = other.queryPlan;
-            sinkOutputSchema = other.sinkOutputSchema;
-            copySourceMappingFrom(other.sourcesToFilePathsAndCounts);
-            return *this;
-        }
-
-        PlanInfo(PlanInfo&&) noexcept = default;
-        PlanInfo& operator=(PlanInfo&&) noexcept = default;
-
-    private:
-        void copySourceMappingFrom(const std::unordered_map<SourceDescriptor, std::pair<SourceInputFile, uint64_t>>& original)
-        {
-            sourcesToFilePathsAndCounts.clear();
-            sourcesToFilePathsAndCounts.reserve(original.size());
-            for (const auto& [descriptor, fileInfo] : original)
-            {
-                sourcesToFilePathsAndCounts.emplace(descriptor, fileInfo);
-            }
-        }
-    };
-
-    std::expected<PlanInfo, Exception> planInfoOrException;
+    /// Expected schema of the result file, taken from the sink schema declared in the .test file.
+    std::optional<Schema<UnqualifiedUnboundField, Ordered>> sinkOutputSchema;
     std::variant<std::vector<std::string>, ExpectedError> expectedResultsOrExpectedError;
-    std::shared_ptr<const std::vector<std::jthread>> additionalSourceThreads;
     ConfigurationOverride configurationOverride;
-    std::optional<DistributedLogicalPlan> differentialQueryPlan;
+    bool differential = false;
     std::optional<std::pair<TestName, SystestQueryId>> runAfter;
     std::optional<std::string> actualExplainOutput;
 };
 
-struct RunningQuery
-{
-    SystestQuery systestQuery;
-    DistributedQueryId queryId{DistributedQueryId::INVALID};
-    std::optional<DistributedQueryId> differentialQueryPair;
-    std::optional<DistributedQueryStatusSnapshot> queryStatus;
-    std::optional<uint64_t> bytesProcessed{0};
-    std::optional<uint64_t> tuplesProcessed{0};
-    bool passed = false;
-    std::optional<DistributedException> exception;
-
-    std::chrono::duration<double> getElapsedTime() const;
-    [[nodiscard]] std::string getThroughput() const;
-};
-
 struct TestFile
 {
-    explicit TestFile(
-        const std::filesystem::path& file, std::shared_ptr<SourceCatalog> sourceCatalog, std::shared_ptr<SinkCatalog> sinkCatalog);
-    explicit TestFile(
-        const std::filesystem::path& file,
-        std::unordered_set<SystestQueryId> onlyEnableQueriesWithTestQueryNumber,
-        std::shared_ptr<SourceCatalog> sourceCatalog,
-        std::shared_ptr<SinkCatalog> sinkCatalog);
+    explicit TestFile(const std::filesystem::path& file);
+    explicit TestFile(const std::filesystem::path& file, std::unordered_set<SystestQueryId> onlyEnableQueriesWithTestQueryNumber);
     [[nodiscard]] std::string getLogFilePath() const;
 
     [[nodiscard]] TestName name() const { return file.stem().string(); }
@@ -243,8 +157,6 @@ struct TestFile
     std::unordered_set<SystestQueryId> onlyEnableQueriesWithTestQueryNumber;
     std::vector<TestGroup> groups;
     std::vector<SystestQuery> queries;
-    std::shared_ptr<SourceCatalog> sourceCatalog;
-    std::shared_ptr<SinkCatalog> sinkCatalog;
 };
 
 /// intermediate representation storing all considered test files
@@ -259,17 +171,12 @@ TestFileMap loadTestFileMap(const SystestConfiguration& config);
 }
 
 template <>
-struct fmt::formatter<NES::Systest::RunningQuery> : formatter<std::string>
+struct fmt::formatter<NES::Systest::SystestQuery> : formatter<std::string>
 {
     static constexpr auto parse(format_parse_context& ctx) { return ctx.begin(); }
 
-    static auto format(const NES::Systest::RunningQuery& runningQuery, format_context& ctx) -> decltype(ctx.out())
+    static auto format(const NES::Systest::SystestQuery& query, format_context& ctx) -> decltype(ctx.out())
     {
-        return fmt::format_to(
-            ctx.out(),
-            "[{}, systest -t {}:{}]",
-            runningQuery.systestQuery.testName,
-            runningQuery.systestQuery.testFilePath,
-            runningQuery.systestQuery.queryIdInFile);
+        return fmt::format_to(ctx.out(), "[{}, systest -t {}:{}]", query.testName, query.testFilePath, query.queryIdInFile);
     }
 };
