@@ -18,8 +18,11 @@ use anyhow::{Context, Result, anyhow};
 use controller::embedded::WorkerFactory;
 use model::ConnectorKind;
 use model::database::{Database, StateBackend};
+use model::identifier::QueryId;
 use model::ml_model::GetMlModel;
 use model::query::GetQuery;
+use model::query::query_fragment::{self, QueryFragmentError, QueryFragmentState};
+use model::query::query_state::QueryState;
 use model::request::{Payload, Request};
 use model::sink::GetSink;
 use model::source::logical::GetLogicalSource;
@@ -27,7 +30,7 @@ use model::source::physical::GetPhysicalSource;
 use model::statement::{Statement, StatementResult};
 use model::worker::GetWorker;
 use model::worker::endpoint::NetworkAddr;
-use planner_bridge::FfiSqlPlanner;
+use planner_bridge::{FfiSqlPlanner, PlanningFailure};
 use sea_orm::{DatabaseTransaction, EntityTrait};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -196,6 +199,53 @@ pub mod ffi {
         ) -> Result<i64>;
     }
 
+    /// The lifecycle state a query or one of its fragments is in, as the catalog records it. Mirrors
+    /// the catalog's own enums so a caller matches on a state rather than on an integer.
+    #[namespace = "NES"]
+    enum CatalogState {
+        Pending,
+        Started,
+        Running,
+        Completed,
+        Stopped,
+        Failed,
+    }
+
+    /// What one submitted statement produced. `error` reports whether it succeeded, and `query_id` is
+    /// the id of the query it created, zero for a statement that creates none.
+    #[namespace = "NES"]
+    struct SubmittedStatement {
+        error: BridgeError,
+        query_id: i64,
+    }
+
+    /// One fragment's contribution to a query's status. `error` is the failure the worker recorded,
+    /// which a healthy fragment reports with a zero code.
+    #[namespace = "NES"]
+    struct FragmentStatus {
+        id: i64,
+        host_addr: String,
+        state: CatalogState,
+        start_ms: u64,
+        stop_ms: u64,
+        error: BridgeError,
+    }
+
+    /// A typed status read. `error` reports whether the read itself worked and `found` whether the
+    /// query exists; the remaining fields are only meaningful when both say yes. An unset timestamp
+    /// reads as zero, since a cxx shared struct cannot hold an optional.
+    #[namespace = "NES"]
+    struct CatalogQueryStatus {
+        error: BridgeError,
+        found: bool,
+        id: i64,
+        name: String,
+        state: CatalogState,
+        start_ms: u64,
+        stop_ms: u64,
+        fragments: Vec<FragmentStatus>,
+    }
+
     #[namespace = "NES"]
     extern "Rust" {
         /// An embedded coordinator owned by a C++ frontend. It holds the long-lived
@@ -209,8 +259,20 @@ pub mod ffi {
         fn submit_sql(self: &EmbeddedCoordinator, sql: &str, as_json: bool) -> Result<String>;
         fn await_termination(self: &EmbeddedCoordinator, as_json: bool) -> Result<String>;
         fn cancel_await_termination(self: &EmbeddedCoordinator);
+
+        /// The typed counterpart to the rendering submit above, for a caller that has to act on what
+        /// came back. None of the four throws: a failure travels in the returned error field, so an
+        /// error code survives instead of being flattened into an exception message.
+        fn submit(self: &EmbeddedCoordinator, sql: &str) -> SubmittedStatement;
+        fn status(self: &EmbeddedCoordinator, query_id: i64) -> CatalogQueryStatus;
+        fn status_by_name(self: &EmbeddedCoordinator, name: &str) -> CatalogQueryStatus;
+        fn await_query(self: &EmbeddedCoordinator, query_id: i64) -> CatalogQueryStatus;
     }
 }
+
+/// Reported for a failure that carries no error code of its own. Matches the C++ code for an
+/// unknown exception, so a caller mapping codes back to exceptions does not need a special case.
+const UNKNOWN_ERROR_CODE: u16 = 9999;
 
 /// The error every function C++ calls returns. cxx renders a returned `Err` with `Display`, and
 /// anyhow's `Display` prints only the outermost context, so the cause chain would be dropped at the
@@ -635,6 +697,195 @@ impl EmbeddedCoordinator {
     /// Safe to call when nothing is waiting; the next wait then returns immediately.
     fn cancel_await_termination(&self) {
         let _ = self.cancel.send(true);
+    }
+
+    /// Submit one SQL statement and report whether it was applied, plus the id of the query it
+    /// created. Waits for nothing beyond the catalog write, so a query it started is still moving.
+    fn submit(&self, sql: &str) -> ffi::SubmittedStatement {
+        match self.handle.send(Payload::sql(sql.to_string())) {
+            Ok(StatementResult::CreatedQuery(query, _)) => ffi::SubmittedStatement {
+                error: no_error(),
+                query_id: *query.id,
+            },
+            // Every other statement is a catalog write the caller named itself, so there is nothing
+            // to hand back but the fact that it worked.
+            Ok(_) => ffi::SubmittedStatement {
+                error: no_error(),
+                query_id: 0,
+            },
+            Err(error) => ffi::SubmittedStatement {
+                error: ffi::BridgeError::from(&error),
+                query_id: 0,
+            },
+        }
+    }
+
+    /// Read one query's status as the catalog holds it, including each fragment's error with the
+    /// code the worker reported. An id matching nothing is a successful read that found nothing.
+    fn status(&self, query_id: i64) -> ffi::CatalogQueryStatus {
+        self.read(GetQuery::all().with_id(QueryId::new(query_id)))
+    }
+
+    /// Reads by the name the query was submitted under. The catalog stores the SQL case-folded
+    /// spelling, so an unquoted name has to be looked up in upper case.
+    fn status_by_name(&self, name: &str) -> ffi::CatalogQueryStatus {
+        self.read(GetQuery::all().with_name(name.to_string()))
+    }
+
+    /// Blocks until the given query is terminal, then returns its final status. Has no deadline, and
+    /// the shutdown wait's cancellation does not release it: one query's wait must not end because
+    /// another part of the process decided to stop waiting.
+    fn await_query(&self, query_id: i64) -> ffi::CatalogQueryStatus {
+        let filter = GetQuery::all().with_id(QueryId::new(query_id));
+        match self
+            .handle
+            .send(Payload::parsed(Statement::GetQuery(filter)).until_terminated(None))
+        {
+            // The parked reply is assembled without fragments, so the per-fragment codes have to
+            // come from a second read. A terminal query cannot change, which makes that read safe.
+            Ok(StatementResult::Queries(queries)) if !queries.is_empty() => self.status(query_id),
+            Ok(_) => not_found(),
+            Err(error) => failed_read(&error),
+        }
+    }
+
+    fn read(&self, filter: GetQuery) -> ffi::CatalogQueryStatus {
+        let payload = Payload::parsed(Statement::GetQuery(filter.with_fragments()));
+        match self.handle.send(payload) {
+            Ok(StatementResult::Queries(queries)) => queries
+                .into_iter()
+                .next()
+                .map_or_else(not_found, |(query, fragments)| {
+                    query_status(query, fragments)
+                }),
+            Ok(other) => failed_read(&anyhow!("query read answered with {other}")),
+            Err(error) => failed_read(&error),
+        }
+    }
+}
+
+/// The absence of a failure, which the boundary spells as a zero code.
+fn no_error() -> ffi::BridgeError {
+    ffi::BridgeError {
+        code: 0,
+        msg: String::new(),
+        trace: String::new(),
+    }
+}
+
+fn not_found() -> ffi::CatalogQueryStatus {
+    ffi::CatalogQueryStatus {
+        error: no_error(),
+        found: false,
+        id: 0,
+        name: String::new(),
+        state: ffi::CatalogState::Pending,
+        start_ms: 0,
+        stop_ms: 0,
+        fragments: Vec::new(),
+    }
+}
+
+fn failed_read(error: &anyhow::Error) -> ffi::CatalogQueryStatus {
+    ffi::CatalogQueryStatus {
+        error: ffi::BridgeError::from(error),
+        ..not_found()
+    }
+}
+
+fn query_status(
+    query: model::query::Model,
+    fragments: Vec<query_fragment::Model>,
+) -> ffi::CatalogQueryStatus {
+    ffi::CatalogQueryStatus {
+        error: no_error(),
+        found: true,
+        id: *query.id,
+        name: query.name.unwrap_or_default(),
+        state: query.state.into(),
+        start_ms: query
+            .start_timestamp
+            .map_or(0, |t| t.timestamp_millis() as u64),
+        stop_ms: query
+            .stop_timestamp
+            .map_or(0, |t| t.timestamp_millis() as u64),
+        fragments: fragments
+            .into_iter()
+            .map(|fragment| ffi::FragmentStatus {
+                id: *fragment.id,
+                host_addr: fragment.host_addr.to_string(),
+                state: fragment.current_state.into(),
+                start_ms: fragment
+                    .start_timestamp
+                    .map_or(0, |t| t.timestamp_millis() as u64),
+                stop_ms: fragment
+                    .stop_timestamp
+                    .map_or(0, |t| t.timestamp_millis() as u64),
+                error: fragment.error.as_ref().map_or_else(no_error, Into::into),
+            })
+            .collect(),
+    }
+}
+
+impl From<&anyhow::Error> for ffi::BridgeError {
+    fn from(error: &anyhow::Error) -> Self {
+        match error.downcast_ref::<PlanningFailure>() {
+            Some(failure) => Self {
+                code: failure.code,
+                msg: failure.msg.clone(),
+                trace: failure.trace.clone(),
+            },
+            // A failure the planner did not raise, a rejected catalog write for example, carries no
+            // code of its own. Reporting zero would read as success, so it reports the unknown one.
+            None => Self {
+                code: UNKNOWN_ERROR_CODE,
+                msg: format!("{error:#}"),
+                trace: String::new(),
+            },
+        }
+    }
+}
+
+impl From<&QueryFragmentError> for ffi::BridgeError {
+    fn from(error: &QueryFragmentError) -> Self {
+        match error {
+            QueryFragmentError::Internal { code, msg, trace } => Self {
+                code: *code,
+                msg: msg.clone(),
+                trace: trace.clone(),
+            },
+            QueryFragmentError::Transport { msg } => Self {
+                code: UNKNOWN_ERROR_CODE,
+                msg: msg.clone(),
+                trace: String::new(),
+            },
+        }
+    }
+}
+
+impl From<QueryState> for ffi::CatalogState {
+    fn from(state: QueryState) -> Self {
+        match state {
+            QueryState::Pending => Self::Pending,
+            QueryState::Started => Self::Started,
+            QueryState::Running => Self::Running,
+            QueryState::Completed => Self::Completed,
+            QueryState::Stopped => Self::Stopped,
+            QueryState::Failed => Self::Failed,
+        }
+    }
+}
+
+impl From<QueryFragmentState> for ffi::CatalogState {
+    fn from(state: QueryFragmentState) -> Self {
+        match state {
+            QueryFragmentState::Pending => Self::Pending,
+            QueryFragmentState::Started => Self::Started,
+            QueryFragmentState::Running => Self::Running,
+            QueryFragmentState::Completed => Self::Completed,
+            QueryFragmentState::Stopped => Self::Stopped,
+            QueryFragmentState::Failed => Self::Failed,
+        }
     }
 }
 

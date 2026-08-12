@@ -40,6 +40,12 @@ impl GetQuery {
         self
     }
 
+    /// Filters on the name as the catalog stores it, which is the SQL case-folded spelling.
+    pub fn with_name(mut self, name: String) -> Self {
+        self.name = Some(name);
+        self
+    }
+
     pub fn with_ids(mut self, ids: Vec<QueryId>) -> Self {
         self.ids = Some(ids);
         self

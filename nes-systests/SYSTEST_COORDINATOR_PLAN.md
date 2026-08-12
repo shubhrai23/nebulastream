@@ -107,11 +107,16 @@ renders to a string because it exists for the REPL.
 Use the query name field for correlation, since the lowering step already
 stamps `SET (QUERY.NAME = '<testfilekey>:<n>')`.
 
-Done when: a gtest under `nes-coordinator/bridge/tests/` starts an embedded
-coordinator, issues worker, logical source, physical source and query as SQL,
-gets a query id back, reads Running and then a terminal state for it, and two
-negative tests assert that a specific `ErrorCode` survives a bind failure and a
-runtime failure.
+Done when: a gtest under `nes-coordinator/bridge/tests/` starts a coordinator,
+issues worker, logical source, physical source and sink as SQL, gets a query id
+back from the query, reads its status by id and by name, and a negative test
+asserts that a specific `ErrorCode` survives a bind failure.
+
+The suite runs the coordinator without an engine, so it stays in the fast unit
+tier. Everything a query does once it is deployed, the Running and terminal
+states and the `ErrorCode` of a runtime failure, is settled at T7 instead: those
+need a worker, fragment status is polled on a five second cadence, and no binary
+drives this surface from a command line until the systest slice does.
 
 Depends on: nothing.
 
@@ -126,9 +131,10 @@ No per-query deadline. Nothing in the current system has one, and there is no
 test-level timeout behind it. Adding deadlines is a decision for the runner as
 a whole.
 
-Done when: a gtest submits a query, blocks on its id, and gets a terminal state
-back. A second submits a failing query and gets the failure with its
-`ErrorCode`.
+Done when: a gtest asserts that a wait on an id nothing matches returns at once
+rather than parking forever. The live cases, a wait that returns Completed and
+one that returns Failed with its `ErrorCode`, are settled at T7 for the reason
+given under T2.
 
 Depends on: T2.
 
@@ -225,6 +231,12 @@ per query submit, wait, and check.
 
 Done when: one nominated test file passes end to end through a
 `systest_ported` target.
+
+Also carries what T2 and T3 could not prove without an engine: a query observed
+Running and then terminal, a wait that returns Completed, and a runtime failure
+whose fragment carries the `ErrorCode` the worker raised. That last one is worth
+asserting deliberately rather than assuming, because T9 depends on the code
+surviving the worker's status snapshot and nothing has confirmed it yet.
 
 Depends on: T2, T6.
 

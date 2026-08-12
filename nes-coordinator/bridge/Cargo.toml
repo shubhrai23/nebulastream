@@ -28,5 +28,6 @@ cxx = "=1.0.194"
 flume.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

@@ -19,3 +19,7 @@ target_link_options(distributed-planning-test PRIVATE LINKER:-z,muldefs)
 add_nes_unit_test(drop-statement-planning-test DropStatementPlanningTest.cpp)
 target_link_libraries(drop-statement-planning-test nes-coordinator-bridge)
 target_link_options(drop-statement-planning-test PRIVATE LINKER:-z,muldefs)
+
+add_nes_unit_test(embedded-coordinator-test EmbeddedCoordinatorTest.cpp)
+target_link_libraries(embedded-coordinator-test nes-coordinator-bridge)
+target_link_options(embedded-coordinator-test PRIVATE LINKER:-z,muldefs)

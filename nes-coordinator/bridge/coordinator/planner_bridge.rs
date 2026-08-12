@@ -12,7 +12,7 @@
     limitations under the License.
 */
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use model::query::query_fragment::CreateQueryFragment;
 use model::statement::Statement;
 use sea_orm::DatabaseTransaction;
@@ -20,6 +20,17 @@ use tracing::debug;
 
 use crate::TransactionContext;
 use crate::ffi;
+
+/// A planning failure that keeps the error code and the stacktrace the planner reported. Carried as
+/// a typed cause so the boundary can hand the code back as data; flattening it into a message here
+/// would lose it for every caller that wants to match on it.
+#[derive(Debug, thiserror::Error)]
+#[error("{msg}")]
+pub(crate) struct PlanningFailure {
+    pub(crate) code: u16,
+    pub(crate) msg: String,
+    pub(crate) trace: String,
+}
 
 impl From<ffi::PlannedQueryFragment> for CreateQueryFragment {
     fn from(f: ffi::PlannedQueryFragment) -> Self {
@@ -58,7 +69,11 @@ impl coordinator::SqlPlanner for FfiSqlPlanner {
                 trace = %planned.error.trace,
                 "planning failed"
             );
-            bail!("{} (error code {})", planned.error.msg, planned.error.code);
+            return Err(anyhow::Error::new(PlanningFailure {
+                code: planned.error.code,
+                msg: planned.error.msg,
+                trace: planned.error.trace,
+            }));
         }
         let mut statement: Statement = serde_json::from_str(&planned.json)?;
 
