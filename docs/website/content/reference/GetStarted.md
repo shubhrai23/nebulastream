@@ -17,7 +17,7 @@ Open a terminal and run the following Docker command to start a NebulaStream wor
 docker run -d --rm \
   --name worker \
   -v "$PWD/output:/output" \
-  nebulastream/worker:main \
+  nebulastream/nes-worker:main \
   --grpc=0.0.0.0:8080
 ```
 
@@ -29,9 +29,9 @@ Check with `docker ps` if the worker is running.
 
 ```bash
 CONTAINER ID   IMAGE                      COMMAND                  CREATED              STATUS              PORTS     NAMES
-522ba7470f73   nebulastream/worker:main   "nes-single-node-wor…"   About a minute ago   Up About a minute             worker
+522ba7470f73   nebulastream/nes-worker:main   "nes-single-node-wor…"   About a minute ago   Up About a minute             worker
 ```
-
+Note that the container ID can be different.
 </details>
 
 
@@ -179,7 +179,7 @@ First, create a `compose.yaml`:
 {{< codeblock title="compose.yaml" lang="bash" >}}
 services:
 worker:
-image: nebulastream/worker:main
+image: nebulastream/nes-worker:main
 volumes:
 - ./output:/output
 command: ["--grpc=0.0.0.0:8080"]
@@ -243,7 +243,7 @@ docker compose ps
 ```bash
 CONTAINER ID   IMAGE                       COMMAND                  CREATED         STATUS         PORTS     NAMES
 5cf4354e7f2c   nebulastream/nes-cli:main   "/bin/sh -c 'tail -f…"   2 seconds ago   Up 2 seconds             nes-first-query-nes-cli-1
-365d32e83391   nebulastream/worker:main    "nes-single-node-wor…"   3 seconds ago   Up 2 seconds             nes-first-query-worker-1
+365d32e83391   nebulastream/nes-worker:main    "nes-single-node-wor…"   3 seconds ago   Up 2 seconds             nes-first-query-nes-worker-1
 ```
 
 </details>
