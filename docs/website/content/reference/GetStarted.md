@@ -17,7 +17,7 @@ Open a terminal and run the following Docker command to start a NebulaStream wor
 docker run -d --rm \
   --name worker \
   -v "$PWD/output:/output" \
-  nebulastream/nes-worker:main \
+  nebulastream/nes-worker \
   --grpc=0.0.0.0:8080
 ```
 
@@ -29,7 +29,7 @@ Check with `docker ps` if the worker is running.
 
 ```bash
 CONTAINER ID   IMAGE                      COMMAND                  CREATED              STATUS              PORTS     NAMES
-522ba7470f73   nebulastream/nes-worker:main   "nes-single-node-wor…"   About a minute ago   Up About a minute             worker
+522ba7470f73   nebulastream/nes-worker   "nes-single-node-wor…"   About a minute ago   Up About a minute             worker
 ```
 Note that the container ID can be different.
 </details>
@@ -42,52 +42,50 @@ To do this, the CLI requires a [topology file](), which defines the query config
 
 Create a file called `topology.yaml` and paste the following content:
 
-{{< codeblock title="topology.yaml" lang="bash" >}}
+```yaml
 query: |
-SELECT VALUE * UINT64(2) AS SCALED_VALUE
-FROM GENERATOR_SOURCE
-INTO RESULTS
+  SELECT VALUE * UINT64(2) AS SCALED_VALUE
+  FROM GENERATOR_SOURCE
+  INTO RESULTS
 
 sinks:
-- name: RESULTS
-host: localhost:8080
-schema:
-- name: SCALED_VALUE
-type: UINT64
-type: File
-config:
-output_format: CSV
-file_path: /output/results.csv
-append: false
-parser_config:
-quote_strings: false
+  - name: RESULTS
+    host: localhost:8080
+    schema:
+      - name: SCALED_VALUE
+        type: UINT64
+    type: File
+    config:
+      output_format: CSV
+      file_path: /output/results.csv
+      append: false
 
 logical:
-- name: GENERATOR_SOURCE
-schema:
-- name: VALUE
-type: UINT64
+  - name: GENERATOR_SOURCE
+    schema:
+      - name: VALUE
+        type: UINT64
 
 physical:
-- logical: GENERATOR_SOURCE
-host: localhost:8080
-parser_config:
-type: CSV
-fieldDelimiter: ","
-type: Generator
-source_config:
-generator_rate_type: FIXED
-generator_rate_config: emit_rate 25
-stop_generator_when_sequence_finishes: ALL
-seed: 5
-generator_schema: |
-SEQUENCE UINT64 0 250 1
+  - logical: GENERATOR_SOURCE
+    host: localhost:8080
+    parser_config:
+      type: CSV
+      field_delimiter: ","
+    type: Generator
+    source_config:
+      generator_rate_type: FIXED
+      generator_rate_config: emit_rate 25
+      stop_generator_when_sequence_finishes: ALL
+      seed: 5
+      generator_schema: |
+        SEQUENCE UINT64 0 250 1
 
 workers:
-- host: localhost:8080
-data_address: localhost:9090
-max_operators: 10000
-{{< /codeblock >}}
+  - host: localhost:8080
+    data_address: localhost:9090
+    max_operators: 10000
+```
 
 ### What Does This Query Do?
 
@@ -104,7 +102,7 @@ Run the query using the following command:
   docker run --rm \
     --network container:worker \
     -v "$PWD/topology.yaml:/catalog/topology.yaml:ro" \
-    nebulastream/nes-cli:main \
+    nebulastream/nes-cli \
     -t /catalog/topology.yaml start
 ```
 
@@ -114,7 +112,7 @@ If query registration is successful, CLI returns the [query ID]() and stops.
 <summary>Example Output of a Query Submission</summary>
 
 ```bash
-soaring_thoroughbred
+soaring_thoroughbred_0926
 ```
 </details>
 
@@ -144,23 +142,10 @@ SCALED_VALUE:UINT64:NOT_NULLABLE
 ### What Happened?
 
 We registered a query via `nes-cli`.
-Generator source inside the NebulaStream worker started generating data and sent it to execution engine for processing.
+Generator source inside the NebulaStream worker started generating data and sent it to the execution engine for processing.
 Results were outputted to a CSV file after processing.
 
-{{< mermaid >}}
-flowchart LR
-CLI["nes-cli"]
-
-    subgraph WORKER["NES Worker"]
-      direction LR
-      SOURCE["Generator Source"] -->|Input Data| ENGINE["MAKE IT OPERATOR"]
-    end
-
-    CSV["CSV File"]
-
-    CLI -->|Query Registration| ENGINE
-    ENGINE -->|Output Data| CSV
-{{< /mermaid >}}
+![Logical plan for the Quick Start query]({{< rel "images/quick-start-query-flow.png" >}})
 
 ### Stop the Worker
 
@@ -176,25 +161,25 @@ You can also use [Docker Compose](https://docs.docker.com/compose/install/) to o
 
 First, create a `compose.yaml`:
 
-{{< codeblock title="compose.yaml" lang="bash" >}}
+```yaml
 services:
-worker:
-image: nebulastream/nes-worker:main
-volumes:
-- ./output:/output
-command: ["--grpc=0.0.0.0:8080"]
-tty: true
-stdin_open: true
+  worker:
+    image: nebulastream/nes-worker
+    volumes:
+      - ./output:/output
+    command: ["--grpc=0.0.0.0:8080"]
+    tty: true
+    stdin_open: true
 
-    nes-cli:
-      image: nebulastream/nes-cli:main
-      depends_on:
-        - worker
-      volumes:
-        - .:/catalog
-      entrypoint: ["/bin/sh", "-c"]
-      command: ["tail -f /dev/null"]
-{{</codeblock>}}
+  nes-cli:
+    image: nebulastream/nes-cli
+    depends_on:
+      - worker
+    volumes:
+      - .:/catalog
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["tail -f /dev/null"]
+```
 
 The compose file above keeps the `nes-cli` alive, so that we can check the query status, and also stop the query later.
 
@@ -242,8 +227,8 @@ docker compose ps
 
 ```bash
 CONTAINER ID   IMAGE                       COMMAND                  CREATED         STATUS         PORTS     NAMES
-5cf4354e7f2c   nebulastream/nes-cli:main   "/bin/sh -c 'tail -f…"   2 seconds ago   Up 2 seconds             nes-first-query-nes-cli-1
-365d32e83391   nebulastream/nes-worker:main    "nes-single-node-wor…"   3 seconds ago   Up 2 seconds             nes-first-query-nes-worker-1
+5cf4354e7f2c   nebulastream/nes-cli   "/bin/sh -c 'tail -f…"   2 seconds ago   Up 2 seconds             nes-first-query-nes-cli-1
+365d32e83391   nebulastream/nes-worker    "nes-single-node-wor…"   3 seconds ago   Up 2 seconds             nes-first-query-nes-worker-1
 ```
 
 </details>
@@ -266,7 +251,7 @@ Keep the query ID for status check or stopping the query later.
 <summary>Example Output of a Query Submission</summary>
 
 ```bash
-regal_hanoverian
+regal_hanoverian_9516
 ```
 </details>
 
@@ -283,11 +268,27 @@ This should return the status of the registered query.
 <details>
 <summary>Example Output of Query Status Check</summary>
 
+The status check first returns the query’s global status, followed by its status on each worker where it is running.
+In this single-node example, the output therefore includes the global status and the status reported by the single worker.
+
+The status output contains the following fields:
+- `query_id`: Identifies the query as a whole and is shared by its global and worker-local status entries.
+- `local_query_id`: A UUID assigned by a worker to its local query instance. It appears only in worker-local entries.
+- `worker`: The address of the worker running the local query instance.
+- `query_status`: The current state of the query, such as `Running` or `Stopped`.
+- `started`: The time at which the query was started.
+- `running`: The time at which the query entered the `Running` state.
+- `stopped`: The time at which the query entered the `Stopped` state.
+
+Each timestamp contains:
+- `formatted`: A human-readable representation of the timestamp.
+- `since_epoch`: The time elapsed since the Unix epoch (`1970-01-01 00:00:00 UTC`).
+- `unit`: The unit used by `since_epoch`, currently `microseconds`.
+
 ```bash
-EXPLAIN HERE
 [
     {
-        "query_id": "regal_hanoverian",
+        "query_id": "regal_hanoverian_9516",
         "query_status": "Running",
         "running": {
             "formatted": "2026-07-31 13:32:34.339000",
@@ -302,7 +303,7 @@ EXPLAIN HERE
     },
     {
         "local_query_id": "656d2d78-496d-4409-89c3-caa8789c9297",
-        "query_id": "regal_hanoverian",
+        "query_id": "regal_hanoverian_9516",
         "query_status": "Running",
         "running": {
             "formatted": "2026-07-31 13:32:34.339000",
@@ -336,7 +337,7 @@ docker compose exec nes-cli nes-cli -t /catalog/compose-topology.yaml stop <quer
 ```bash
 [
     {
-        "query_id": "regal_hanoverian"
+        "query_id": "regal_hanoverian_9516"
     }
 ]
 ```
@@ -358,7 +359,7 @@ This should return the status of the registered query as `Stopped`.
 ```bash
 [
     {
-        "query_id": "regal_hanoverian",
+        "query_id": "regal_hanoverian_9516",
         "query_status": "Stopped",
         "running": {
             "formatted": "2026-07-31 13:32:34.339000",
@@ -378,7 +379,7 @@ This should return the status of the registered query as `Stopped`.
     },
     {
         "local_query_id": "656d2d78-496d-4409-89c3-caa8789c9297",
-        "query_id": "regal_hanoverian",
+        "query_id": "regal_hanoverian_9516",
         "query_status": "Stopped",
         "running": {
             "formatted": "2026-07-31 13:32:34.339000",
