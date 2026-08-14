@@ -198,6 +198,13 @@ struct NoOversizedUnpooledBufferProvider : AbstractBufferProvider
 /// Schemas whose tuple size doesn't fit must be discarded via RC_PRE.
 constexpr std::array<uint64_t, 5> BUFFER_SIZE_POOL = {64, 128, 512, 4096, 2ULL * 1024 * 1024};
 
+/// The page size is drawn from BUFFER_SIZE_POOL independently of the provider's buffer size, so the properties cover
+/// pageBufferSize != providerBufferSize - the hash-join build's configuration. The two are kept within this factor of
+/// each other because every fresh page starts its own var-sized child chain out of *pooled* buffers: pages much smaller
+/// than a pooled buffer burn one whole buffer per handful of tuples and exhaust DirtyBufferProvider's pool (as low as
+/// 16-32 buffers, see TestUtils::pooledBufferCountFor). That is a harness limit, not a PagedVector defect.
+constexpr uint64_t MAX_BUFFER_TO_PAGE_SIZE_RATIO = 8;
+
 /// Per-vector item-count range and max number of paged vectors used by the concat properties.
 constexpr uint64_t MAX_ITEMS_PER_CONCAT_VECTOR = 201;
 constexpr uint64_t MAX_CONCAT_VECTORS = 5;
@@ -419,21 +426,24 @@ void insertAndIterateProperty(TestUtils::EngineMode mode)
 {
     const auto fieldTypes = *TestUtils::genDataTypeSchema(TestUtils::ALL_VALUE_TYPES, 1, TestUtils::MAX_SCHEMA_FIELDS);
     const auto bufferSize = *rc::gen::elementOf(BUFFER_SIZE_POOL);
-    RC_PRE(PagedVector::Page::getHeaderSize() + estimateSchemaSize(fieldTypes) < bufferSize);
+    const auto pageBufferSize = *rc::gen::elementOf(BUFFER_SIZE_POOL);
+    RC_PRE(pageBufferSize <= bufferSize and bufferSize <= pageBufferSize * MAX_BUFFER_TO_PAGE_SIZE_RATIO);
+    RC_PRE(PagedVector::Page::getHeaderSize() + estimateSchemaSize(fieldTypes) < pageBufferSize);
 
     const auto numberOfItems = *rc::gen::inRange<uint64_t>(0, TestUtils::MAX_ITEMS_PER_PROPERTY);
     const auto oversizedBudget = std::make_shared<int>(*rc::gen::inRange(0, MAX_OVERSIZED_DRAWS_PER_PROPERTY + 1));
 
     NES_INFO(
-        "Property insertAndIterate: fields={}, N={}, bufferSize={}, oversizedBudget={}, field_types={}",
+        "Property insertAndIterate: fields={}, N={}, bufferSize={}, pageBufferSize={}, oversizedBudget={}, field_types={}",
         fieldTypes.size(),
         numberOfItems,
         bufferSize,
+        pageBufferSize,
         *oversizedBudget,
         fmt::join(fieldTypes, ", "));
 
     auto bufferManager = DirtyBufferProvider::create(bufferSize, TestUtils::pooledBufferCountFor(bufferSize));
-    TestUtils::TestablePagedVector pagedVector{fieldTypes, *bufferManager, mode};
+    TestUtils::TestablePagedVector pagedVector{fieldTypes, *bufferManager, mode, pageBufferSize};
 
     std::vector<TestUtils::AnyVec> reference;
     reference.reserve(numberOfItems);
@@ -462,20 +472,23 @@ void insertAndReadByIndexProperty(TestUtils::EngineMode mode)
 {
     const auto fieldTypes = *TestUtils::genDataTypeSchema(TestUtils::ALL_VALUE_TYPES, 1, TestUtils::MAX_SCHEMA_FIELDS);
     const auto bufferSize = *rc::gen::elementOf(BUFFER_SIZE_POOL);
-    RC_PRE(PagedVector::Page::getHeaderSize() + estimateSchemaSize(fieldTypes) < bufferSize);
+    const auto pageBufferSize = *rc::gen::elementOf(BUFFER_SIZE_POOL);
+    RC_PRE(pageBufferSize <= bufferSize and bufferSize <= pageBufferSize * MAX_BUFFER_TO_PAGE_SIZE_RATIO);
+    RC_PRE(PagedVector::Page::getHeaderSize() + estimateSchemaSize(fieldTypes) < pageBufferSize);
 
     const auto numberOfItems = *rc::gen::inRange<uint64_t>(0, TestUtils::MAX_ITEMS_PER_PROPERTY);
     const auto oversizedBudget = std::make_shared<int>(*rc::gen::inRange(0, MAX_OVERSIZED_DRAWS_PER_PROPERTY + 1));
 
     NES_INFO(
-        "Property insertAndReadByIndex: fields={}, N={}, bufferSize={}, oversizedBudget={}",
+        "Property insertAndReadByIndex: fields={}, N={}, bufferSize={}, pageBufferSize={}, oversizedBudget={}",
         fieldTypes.size(),
         numberOfItems,
         bufferSize,
+        pageBufferSize,
         *oversizedBudget);
 
     auto bufferManager = DirtyBufferProvider::create(bufferSize, TestUtils::pooledBufferCountFor(bufferSize));
-    TestUtils::TestablePagedVector pagedVector{fieldTypes, *bufferManager, mode};
+    TestUtils::TestablePagedVector pagedVector{fieldTypes, *bufferManager, mode, pageBufferSize};
 
     std::vector<TestUtils::AnyVec> reference;
     reference.reserve(numberOfItems);
@@ -502,16 +515,19 @@ void concatMoveProperty(TestUtils::EngineMode mode)
 {
     const auto fieldTypes = *TestUtils::genDataTypeSchema(TestUtils::ALL_VALUE_TYPES, 1, TestUtils::MAX_SCHEMA_FIELDS);
     const auto bufferSize = *rc::gen::elementOf(BUFFER_SIZE_POOL);
-    RC_PRE(PagedVector::Page::getHeaderSize() + estimateSchemaSize(fieldTypes) < bufferSize);
+    const auto pageBufferSize = *rc::gen::elementOf(BUFFER_SIZE_POOL);
+    RC_PRE(pageBufferSize <= bufferSize and bufferSize <= pageBufferSize * MAX_BUFFER_TO_PAGE_SIZE_RATIO);
+    RC_PRE(PagedVector::Page::getHeaderSize() + estimateSchemaSize(fieldTypes) < pageBufferSize);
 
     const auto numVectors = *rc::gen::inRange<uint64_t>(1, MAX_CONCAT_VECTORS);
     const auto oversizedBudget = std::make_shared<int>(*rc::gen::inRange(0, MAX_OVERSIZED_DRAWS_PER_PROPERTY + 1));
 
     NES_INFO(
-        "Property concatMove: fields={}, numVectors={}, bufferSize={}, oversizedBudget={}",
+        "Property concatMove: fields={}, numVectors={}, bufferSize={}, pageBufferSize={}, oversizedBudget={}",
         fieldTypes.size(),
         numVectors,
         bufferSize,
+        pageBufferSize,
         *oversizedBudget);
 
     auto bufferManager = DirtyBufferProvider::create(bufferSize, TestUtils::pooledBufferCountFor(bufferSize));
@@ -522,7 +538,7 @@ void concatMoveProperty(TestUtils::EngineMode mode)
     for (uint64_t vecIdx = 0; vecIdx < numVectors; ++vecIdx)
     {
         const auto itemCount = *rc::gen::inRange<uint64_t>(0, MAX_ITEMS_PER_CONCAT_VECTOR);
-        pagedVectors.emplace_back(fieldTypes, *bufferManager, mode);
+        pagedVectors.emplace_back(fieldTypes, *bufferManager, mode, pageBufferSize);
         for (uint64_t i = 0; i < itemCount; ++i)
         {
             auto record = *genAnyVec(fieldTypes, bufferSize, oversizedBudget);
@@ -555,14 +571,17 @@ void concatCopyProperty(TestUtils::EngineMode mode)
 {
     const auto fieldTypes = *TestUtils::genDataTypeSchema(TestUtils::ALL_VALUE_TYPES, 1, TestUtils::MAX_SCHEMA_FIELDS);
     const auto bufferSize = *rc::gen::elementOf(BUFFER_SIZE_POOL);
-    RC_PRE(PagedVector::Page::getHeaderSize() + estimateSchemaSize(fieldTypes) < bufferSize);
+    const auto pageBufferSize = *rc::gen::elementOf(BUFFER_SIZE_POOL);
+    RC_PRE(pageBufferSize <= bufferSize and bufferSize <= pageBufferSize * MAX_BUFFER_TO_PAGE_SIZE_RATIO);
+    RC_PRE(PagedVector::Page::getHeaderSize() + estimateSchemaSize(fieldTypes) < pageBufferSize);
     const auto numVectors = *rc::gen::inRange<uint64_t>(1, MAX_CONCAT_VECTORS);
     const auto oversizedBudget = std::make_shared<int>(*rc::gen::inRange(0, MAX_OVERSIZED_DRAWS_PER_PROPERTY + 1));
     NES_INFO(
-        "Property concatCopy: fields={}, numVectors={}, bufferSize={}, oversizedBudget={}",
+        "Property concatCopy: fields={}, numVectors={}, bufferSize={}, pageBufferSize={}, oversizedBudget={}",
         fieldTypes.size(),
         numVectors,
         bufferSize,
+        pageBufferSize,
         *oversizedBudget);
     auto bufferManager = DirtyBufferProvider::create(bufferSize, TestUtils::pooledBufferCountFor(bufferSize));
     std::vector<TestUtils::TestablePagedVector> pagedVectors;
@@ -572,7 +591,7 @@ void concatCopyProperty(TestUtils::EngineMode mode)
     for (uint64_t vecIdx = 0; vecIdx < numVectors; ++vecIdx)
     {
         const auto itemCount = *rc::gen::inRange<uint64_t>(0, MAX_ITEMS_PER_CONCAT_VECTOR);
-        pagedVectors.emplace_back(fieldTypes, *bufferManager, mode);
+        pagedVectors.emplace_back(fieldTypes, *bufferManager, mode, pageBufferSize);
         for (uint64_t i = 0; i < itemCount; ++i)
         {
             auto record = *genAnyVec(fieldTypes, bufferSize, oversizedBudget);
@@ -656,7 +675,7 @@ void insertOversizedVarSizedProperty(TestUtils::EngineMode mode)
         fmt::join(fieldTypes, ", "));
 
     auto bufferManager = DirtyBufferProvider::create(bufferSize, TestUtils::pooledBufferCountFor(bufferSize));
-    TestUtils::TestablePagedVector pagedVector{fieldTypes, *bufferManager, mode};
+    TestUtils::TestablePagedVector pagedVector{fieldTypes, *bufferManager, mode, bufferSize};
 
     /// genAnyVec's own draw for the VARSIZED field is immediately overwritten below with a guaranteed-oversized
     /// value, so it's kept on the small path (zero budget) to avoid wasting pooled-buffer draws before that.
@@ -779,12 +798,45 @@ TEST(PagedVectorTest, oversizedVarSizedThrowsWhenUnpooledUnavailable)
         std::make_shared<NesDefaultMemoryAllocator>())};
 
     const std::vector<DataType> fieldTypes{DataType{DataType::Type::VARSIZED, DataType::NULLABLE::NOT_NULLABLE}};
-    TestUtils::TestablePagedVector pagedVector{fieldTypes, bufferManager, TestUtils::EngineMode::Interpreter};
+    TestUtils::TestablePagedVector pagedVector{fieldTypes, bufferManager, TestUtils::EngineMode::Interpreter, bufferSize};
 
     TestUtils::AnyVec record;
     /// oversized -> unpooled fallback -> nullopt -> throw
     record.emplace_back(std::string(bufferSize * 2, 'x'));
     ASSERT_EXCEPTION_ERRORCODE(pagedVector.pushBack(record), ErrorCode::BufferAllocationFailure);
+}
+
+/// Regression test: pages must be exactly the init-time page size. appendPageIfFull used to allocate
+/// bufferProvider->getBufferSize() while the capacity check uses the init-time size, over-allocating every page.
+TEST(PagedVectorTest, appendedPageMatchesInitPageSize)
+{
+    Logger::setupLogging("PagedVectorPropertyTest.log", LogLevel::LOG_DEBUG);
+    constexpr uint64_t providerBufferSize = 4096;
+    constexpr uint64_t initPageSize = 512; /// deliberately smaller than providerBufferSize, and a multiple of BUFFER_ALIGNMENT
+    constexpr uint64_t tupleSize = 8;
+    constexpr size_t numberOfBuffers = 16;
+    const auto bufferManager = BufferManager::create(
+        10 * numberOfBuffers * providerBufferSize,
+        UNPOOLED_MEMORY_FRACTION,
+        BUFFER_ALIGNMENT,
+        static_cast<uint32_t>(providerBufferSize),
+        std::make_shared<NesDefaultMemoryAllocator>());
+
+    auto unpooledBuffer = bufferManager->getUnpooledBuffer(PagedVector::getMainBufferSize());
+    ASSERT_TRUE(unpooledBuffer.has_value());
+    /// NOLINTNEXTLINE(bugprone-unchecked-optional-access): the ASSERT_TRUE above returns on nullopt.
+    const TupleBuffer& mainBuffer = unpooledBuffer.value();
+    PagedVector::init(mainBuffer, initPageSize, tupleSize);
+    auto pagedVector = PagedVector::load(mainBuffer);
+    ASSERT_EQ(pagedVector.getPageBufferSize(), initPageSize);
+
+    pagedVector.appendPageIfFull(bufferManager.get());
+    ASSERT_EQ(pagedVector.getNumberOfPages(), 1);
+
+    /// Must be the size the capacity math used, not the provider's larger buffer size. Before the fix: providerBufferSize.
+    const auto page = mainBuffer.loadChildBuffer(ChildBufferIndex{0});
+    ASSERT_EQ(page.getBufferSize(), initPageSize);
+    ASSERT_GE(page.getBufferSize(), PagedVector::Page::getHeaderSize() + (pagedVector.getPageCapacity() * tupleSize));
 }
 
 }

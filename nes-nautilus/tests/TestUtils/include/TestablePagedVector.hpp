@@ -34,7 +34,10 @@ namespace NES::TestUtils
 class TestablePagedVector
 {
 public:
-    TestablePagedVector(const std::vector<DataType>& fieldTypes, AbstractBufferProvider& bufferManager, EngineMode mode);
+    /// @param pageBufferSize page size the PagedVector is initialized with. Pass bufferManager.getBufferSize() for provider-buffer-sized
+    /// pages, or a smaller value for the smaller-pages configuration the hash-join build uses.
+    TestablePagedVector(
+        const std::vector<DataType>& fieldTypes, AbstractBufferProvider& bufferManager, EngineMode mode, uint64_t pageBufferSize);
 
     ~TestablePagedVector() = default;
     TestablePagedVector(const TestablePagedVector&) = delete;

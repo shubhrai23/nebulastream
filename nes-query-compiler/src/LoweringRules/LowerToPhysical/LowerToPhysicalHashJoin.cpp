@@ -22,6 +22,7 @@
 #include <ranges>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -32,6 +33,7 @@
 #include <DataTypes/DataType.hpp>
 #include <DataTypes/TimeUnit.hpp>
 #include <DataTypes/UnboundField.hpp>
+#include <DataTypes/UnboundSchema.hpp>
 #include <Functions/CastToTypeLogicalFunction.hpp>
 #include <Functions/FieldAccessLogicalFunction.hpp>
 #include <Functions/FieldAccessPhysicalFunction.hpp>
@@ -331,6 +333,24 @@ LoweringRuleResultSubgraph LowerToPhysicalHashJoin::apply(LogicalOperator logica
     auto rightTupleLayout = std::make_shared<DefaultPagedVectorTupleLayout>(newRightInputSchema);
     auto leftHashMapOptions = createHashMapOptions(leftJoinFields, newLeftInputSchema, conf);
     auto rightHashMapOptions = createHashMapOptions(rightJoinFields, newRightInputSchema, conf);
+
+    /// The build stores every distinct key's tuples in its own PagedVector sized by the same page-size knob, so the knob must also hold a
+    /// tuple - the same "does one element fit on a page" contract HashMapOptions enforces for entriesPerPage.
+    const auto requireTupleFitsOnPage = [](const uint64_t pageSize, const auto& tupleLayout, const std::string_view side)
+    {
+        if (const auto tupleSize = getSizeInBytes(tupleLayout->getSchema()); pageSize <= PagedVector::Page::getHeaderSize() + tupleSize)
+        {
+            throw TuplesTooLargeForPageSize(
+                "The {} join input has a schema size of {}, which does not fit on a page of the configured size {} (minus a {} byte page "
+                "header). Increase the page size.",
+                side,
+                tupleSize,
+                pageSize,
+                PagedVector::Page::getHeaderSize());
+        }
+    };
+    requireTupleFitsOnPage(leftHashMapOptions.pageSize, leftTupleLayout, "left");
+    requireTupleFitsOnPage(rightHashMapOptions.pageSize, rightTupleLayout, "right");
 
     /// Creating the hash join operator handler and slice store
     auto handlerId = getNextOperatorHandlerId();
